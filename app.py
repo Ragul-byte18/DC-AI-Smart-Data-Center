@@ -5,10 +5,77 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
+from sklearn.model_selection import train_test_split
 from streamlit import config as st_config
 
 MODEL_PATH = Path(__file__).parent / "overload_model.pkl"
-model_artifact = joblib.load(MODEL_PATH)
+CSV_PATH = Path(__file__).parent / "server_telemetry.csv"
+
+
+@st.cache_resource
+def load_or_train_artifact() -> dict:
+    try:
+        return joblib.load(MODEL_PATH)
+    except Exception:
+        features = ["cpu", "ram", "gpu", "network"]
+        if CSV_PATH.exists():
+            df = pd.read_csv(CSV_PATH)
+        else:
+            rng = np.random.default_rng(42)
+            n_samples = 6000
+            cpu = rng.integers(15, 101, size=n_samples)
+            ram = rng.integers(15, 101, size=n_samples)
+            gpu = rng.integers(10, 101, size=n_samples)
+            network = rng.integers(10, 101, size=n_samples)
+            stress_score = (
+                0.42 * cpu
+                + 0.28 * ram
+                + 0.18 * gpu
+                + 0.12 * network
+                + np.where((cpu > 85) & (ram > 80), 8.0, 0.0)
+                + rng.normal(0, 2.2, size=n_samples)
+            )
+            df = pd.DataFrame(
+                {
+                    "cpu": cpu,
+                    "ram": ram,
+                    "gpu": gpu,
+                    "network": network,
+                    "overload": (stress_score >= 71.5).astype(int),
+                }
+            )
+
+        X = df[features]
+        y = df["overload"]
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.20, random_state=42, stratify=y
+        )
+        clf = RandomForestClassifier(n_estimators=150, max_depth=12, random_state=42, n_jobs=-1)
+        clf.fit(X_train, y_train)
+        preds = clf.predict(X_test)
+        probs = clf.predict_proba(X_test)[:, 1]
+        importances = dict(zip(features, [float(v) for v in clf.feature_importances_]))
+
+        return {
+            "model": clf,
+            "model_name": "Random Forest",
+            "features": features,
+            "risk_threshold_pct": 70.0,
+            "feature_importances": importances,
+            "metrics": {
+                "accuracy": float(accuracy_score(y_test, preds)),
+                "precision": float(precision_score(y_test, preds)),
+                "recall": float(recall_score(y_test, preds)),
+                "f1": float(f1_score(y_test, preds)),
+                "auc": float(roc_auc_score(y_test, probs)),
+            },
+            "training_samples": len(df),
+        }
+
+
+model_artifact = load_or_train_artifact()
 
 ml_model = model_artifact["model"]
 model_name = model_artifact["model_name"]
